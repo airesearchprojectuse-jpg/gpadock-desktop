@@ -1,0 +1,69 @@
+{
+  "name": "gpadock-desktop",
+  "version": "1.0.0",
+  "productName": "GPADock",
+  "description": "GPADock Desktop App — The AI Academic OS for Blackboard with built-in university SSO sync.",
+  "main": "main.js",
+  "author": "GPADock <support@gpadock.com>",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:mac": "electron-builder --mac dmg --arm64 --x64 --publish never",
+    "dist:win": "electron-builder --win nsis --x64 --publish never",
+    "dist:linux": "electron-builder --linux AppImage deb --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.gpadock.desktop",
+    "productName": "GPADock",
+    "copyright": "Copyright © 2026 GPADock",
+    "directories": {
+      "buildResources": "assets",
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "assets/icon.png",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.education",
+      "icon": "assets/icon.png",
+      "artifactName": "GPADock-macOS-${arch}.${ext}",
+      "target": [
+        { "target": "dmg", "arch": ["arm64", "x64"] }
+      ]
+    },
+    "dmg": {
+      "title": "Install GPADock"
+    },
+    "win": {
+      "icon": "assets/icon.png",
+      "artifactName": "GPADock-Windows-Setup.${ext}",
+      "target": [
+        { "target": "nsis", "arch": ["x64"] }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "GPADock"
+    },
+    "linux": {
+      "category": "Education",
+      "icon": "assets/icon.png",
+      "maintainer": "GPADock <support@gpadock.com>",
+      "artifactName": "GPADock-Linux.${ext}",
+      "target": [
+        { "target": "AppImage", "arch": ["x64"] },
+        { "target": "deb", "arch": ["x64"] }
+      ]
+    }
+  }
+}
