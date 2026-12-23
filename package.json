@@ -20,6 +20,7 @@
     "appId": "com.gpadock.desktop",
     "productName": "GPADock",
     "copyright": "Copyright © 2026 GPADock",
+    "afterPack": "scripts/afterPack.js",
     "directories": {
       "buildResources": "assets",
       "output": "dist"
@@ -34,6 +35,11 @@
       "category": "public.app-category.education",
       "icon": "assets/icon.png",
       "artifactName": "GPADock-macOS-${arch}.${ext}",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "notarize": false,
       "target": [
         { "target": "dmg", "arch": ["arm64", "x64"] }
       ]
