@@ -13,8 +13,15 @@
     "dist:linux": "electron-builder --linux AppImage deb --x64 --publish never"
   },
   "devDependencies": {
-    "electron": "^35.0.0",
-    "electron-builder": "^25.1.8"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "minimatch": "^11.0.22",
+    "app-builder-lib": {
+      "semver": "^7.8.6"
+    },
+    "tar": "^8.2.0"
   },
   "build": {
     "appId": "com.gpadock.desktop",
