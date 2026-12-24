@@ -299,11 +299,13 @@ function openBlackboardSSO({ url, university, uniName, silent = false }) {
   win.loadURL(targetUrl.toString());
 }
 
-ipcMain.on('open-bb-login', (_event, payload) => {
+ipcMain.on('open-bb-login', (event, payload) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return;
   openBlackboardSSO({ ...(payload || {}), silent: false });
 });
 
-ipcMain.on('silent-refresh-bb', (_event, payload) => {
+ipcMain.on('silent-refresh-bb', (event, payload) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return;
   openBlackboardSSO({ ...(payload || {}), silent: true });
 });
 
