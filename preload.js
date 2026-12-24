@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('SCHOLARA_DESKTOP', {
+  isDesktop: true,
+  isElectron: true,
   hasBlackboardSSO: true,
   platform: process.platform,
   version: '1.0.0',

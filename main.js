@@ -133,9 +133,17 @@ function createMainWindow() {
     }
   });
 
-  mainWindow.on('resize', () => saveWindowState(mainWindow));
-  mainWindow.on('move', () => saveWindowState(mainWindow));
-  mainWindow.on('close', () => saveWindowState(mainWindow));
+  let _winSaveTimer = null;
+  const debouncedSaveWin = () => {
+    if (_winSaveTimer) clearTimeout(_winSaveTimer);
+    _winSaveTimer = setTimeout(() => { _winSaveTimer = null; saveWindowState(mainWindow); }, 300);
+  };
+  mainWindow.on('resize', debouncedSaveWin);
+  mainWindow.on('move', debouncedSaveWin);
+  mainWindow.on('close', () => {
+    if (_winSaveTimer) { clearTimeout(_winSaveTimer); _winSaveTimer = null; }
+    saveWindowState(mainWindow);
+  });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isSameAppOrigin(url)) return { action: 'allow' };
@@ -144,7 +152,20 @@ function createMainWindow() {
   });
 
   mainWindow.webContents.on('will-navigate', (event, url) => {
-    if (!isSameAppOrigin(url) && !url.startsWith('https://accounts.google.com') && !url.startsWith('https://github.com/login') && !url.startsWith('https://login.microsoftonline.com')) {
+    let allowedOAuth = false;
+    try {
+      const u = new URL(url);
+      if (u.protocol === 'https:') {
+        const h = u.hostname.toLowerCase();
+        allowedOAuth =
+          h === 'accounts.google.com' ||
+          h === 'login.microsoftonline.com' ||
+          (h === 'github.com' && u.pathname.startsWith('/login'));
+      }
+    } catch (_) {
+      allowedOAuth = false;
+    }
+    if (!isSameAppOrigin(url) && !allowedOAuth) {
       event.preventDefault();
       if (isSafeExternalUrl(url)) shell.openExternal(url);
     }
@@ -158,7 +179,7 @@ async function collectAndSyncBlackboardCookies(bbOrigin, university, silent) {
   const cookies = await bbSes.cookies.get({ url: bbOrigin });
   if (!cookies || cookies.length === 0) return { ok: false, reason: 'no_cookies' };
 
-  const hasBbAuth = cookies.some((c) => BB_SESSION_NAMES.has(c.name)) || cookies.length >= 3;
+  const hasBbAuth = cookies.some((c) => BB_SESSION_NAMES.has(c.name));
   if (!hasBbAuth) return { ok: false, reason: 'not_authenticated' };
 
   const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
