@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld('SCHOLARA_DESKTOP', {
   isElectron: true,
   hasBlackboardSSO: true,
   platform: process.platform,
-  version: '1.0.0',
+  version: '1.0.1',
   openBlackboardLogin: (url, university, uniName) => {
     ipcRenderer.send('open-bb-login', {
       url: String(url || ''),
