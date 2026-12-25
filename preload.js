@@ -5,9 +5,10 @@ contextBridge.exposeInMainWorld('SCHOLARA_DESKTOP', {
   isElectron: true,
   hasBlackboardSSO: true,
   hasCanvasSSO: true,
-  supportedLms: ['blackboard', 'canvas'],
+  hasMoodleSSO: true,
+  supportedLms: ['blackboard', 'canvas', 'moodle'],
   platform: process.platform,
-  version: '1.1.0',
+  version: '1.2.0',
   openBlackboardLogin: (url, university, uniName) => {
     ipcRenderer.send('open-bb-login', {
       url: String(url || ''),
@@ -35,7 +36,21 @@ contextBridge.exposeInMainWorld('SCHOLARA_DESKTOP', {
       university: String(university || '')
     });
   },
-  clearCanvasSession: () => ipcRenderer.invoke('clear-canvas-session')
+  clearCanvasSession: () => ipcRenderer.invoke('clear-canvas-session'),
+  openMoodleLogin: (url, university, uniName) => {
+    ipcRenderer.send('open-moodle-login', {
+      url: String(url || ''),
+      university: String(university || ''),
+      uniName: String(uniName || '')
+    });
+  },
+  silentRefreshMoodle: (url, university) => {
+    ipcRenderer.send('silent-refresh-moodle', {
+      url: String(url || ''),
+      university: String(university || '')
+    });
+  },
+  clearMoodleSession: () => ipcRenderer.invoke('clear-moodle-session')
 });
 
 ipcRenderer.on('bb-sso-complete', (_event, detail) => {
@@ -47,5 +62,11 @@ ipcRenderer.on('bb-sso-complete', (_event, detail) => {
 ipcRenderer.on('canvas-sso-complete', (_event, detail) => {
   try {
     window.dispatchEvent(new CustomEvent('scholara:lms-sso-complete', { detail: { lms: 'canvas', ...(detail || {}) } }));
+  } catch (_) {}
+});
+
+ipcRenderer.on('moodle-sso-complete', (_event, detail) => {
+  try {
+    window.dispatchEvent(new CustomEvent('scholara:lms-sso-complete', { detail: { lms: 'moodle', ...(detail || {}) } }));
   } catch (_) {}
 });

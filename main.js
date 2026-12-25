@@ -10,10 +10,12 @@ const STATE_FILE = path.join(app.getPath('userData'), 'window-state.json');
 const IDP_HOST_RE = /(login\.microsoftonline\.com|login\.live\.com|adfs\.|sts\.|okta\.|auth0\.|duosecurity\.com|sso\.|idp\.|cas\.)/i;
 const BB_SESSION_NAMES = new Set(['s_session_id', 'BbRouter', 'JSESSIONID', 'session_id', 'AWSELBAuthSessionCookie']);
 const CANVAS_SESSION_NAMES = new Set(['canvas_session', '_legacy_normandy_session', 'log_session_id']);
+const MOODLE_SESSION_NAMES = new Set(['MoodleSession', 'MOODLEID1_']);
 
 let mainWindow = null;
 let ssoWindow = null;
 let canvasSsoWindow = null;
+let moodleSsoWindow = null;
 
 function loadWindowState() {
   try {
@@ -111,6 +113,12 @@ function emitSSOComplete(detail) {
 function emitCanvasSSOComplete(detail) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('canvas-sso-complete', { lms: 'canvas', ...(detail || {}) });
+  }
+}
+
+function emitMoodleSSOComplete(detail) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('moodle-sso-complete', { lms: 'moodle', ...(detail || {}) });
   }
 }
 
@@ -551,6 +559,167 @@ ipcMain.handle('clear-canvas-session', async (event) => {
   }
 });
 
+async function collectAndSyncMoodleCookies(moodleOrigin, university, silent) {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, reason: 'no_main_window' };
+  const mdSes = session.fromPartition('persist:moodle');
+  const cookies = await mdSes.cookies.get({ url: moodleOrigin });
+  if (!cookies || cookies.length === 0) return { ok: false, reason: 'no_cookies' };
+
+  const hasMoodleAuth = cookies.some((c) => MOODLE_SESSION_NAMES.has(c.name) || /moodlesession/i.test(c.name));
+  if (!hasMoodleAuth) return { ok: false, reason: 'not_authenticated' };
+
+  const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  const appCookies = await mainWindow.webContents.session.cookies.get({ url: APP_ORIGIN });
+  const appCookieHeader = appCookies.map((c) => `${c.name}=${c.value}`).join('; ');
+
+  const resp = await net.fetch(`${APP_ORIGIN}/api/lms/connect`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(appCookieHeader ? { Cookie: appCookieHeader } : {})
+    },
+    body: JSON.stringify({
+      lms: 'moodle',
+      auth_type: 'cookie',
+      cookie: cookieHeader,
+      base_url: moodleOrigin,
+      university: university || '',
+      validate: true,
+      source: silent ? 'desktop_silent_refresh' : 'desktop_sso'
+    })
+  });
+
+  const json = await resp.json().catch(() => ({}));
+  if (resp.ok && json && json.ok) {
+    return { ok: true, user: json.user || null };
+  }
+  return { ok: false, reason: 'api_rejected', error: json.error || `HTTP ${resp.status}` };
+}
+
+function openMoodleSSO({ url, university, uniName, silent = false }) {
+  if (!isSafeHttpsBlackboardUrl(url)) {
+    emitMoodleSSOComplete({ ok: false, cancelled: false, silent, error: 'Moodle URL must be a public HTTPS address.' });
+    return;
+  }
+  const targetUrl = new URL(url);
+  const moodleOrigin = targetUrl.origin;
+  const moodleHost = targetUrl.hostname;
+
+  if (moodleSsoWindow && !moodleSsoWindow.isDestroyed()) {
+    moodleSsoWindow.close();
+    moodleSsoWindow = null;
+  }
+
+  let finished = false;
+  let checking = false;
+  let timeoutId = null;
+
+  const win = new BrowserWindow({
+    width: 1080,
+    height: 760,
+    parent: silent ? undefined : mainWindow,
+    show: !silent,
+    title: uniName ? `Sign In — ${uniName} Moodle` : 'Moodle SSO Sign In',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    webPreferences: {
+      partition: 'persist:moodle',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  moodleSsoWindow = win;
+
+  const finish = (detail) => {
+    if (finished) return;
+    finished = true;
+    if (timeoutId) clearTimeout(timeoutId);
+    if (!win.isDestroyed()) win.close();
+    if (moodleSsoWindow === win) moodleSsoWindow = null;
+    emitMoodleSSOComplete(detail);
+  };
+
+  const tryCapture = async () => {
+    if (finished || checking || win.isDestroyed()) return;
+    let curUrl = '';
+    try { curUrl = win.webContents.getURL(); } catch (_) { return; }
+    let curHost = '';
+    try { curHost = new URL(curUrl).hostname; } catch (_) { return; }
+    if (!curHost || IDP_HOST_RE.test(curHost)) return;
+    if (curHost !== moodleHost && !curHost.endsWith(`.${moodleHost}`)) return;
+    if (/\/(login|signin|auth|logout)\b/i.test(curUrl)) return;
+
+    checking = true;
+    try {
+      const result = await collectAndSyncMoodleCookies(moodleOrigin, university, silent);
+      if (result.ok) finish({ ok: true, user: result.user, silent });
+    } catch (_) {
+      // Wait for next navigation if still completing SSO
+    } finally {
+      checking = false;
+    }
+  };
+
+  win.webContents.setWindowOpenHandler(({ url: popUrl }) => {
+    try {
+      const pu = new URL(popUrl);
+      if (pu.protocol === 'https:') win.loadURL(pu.toString());
+    } catch (_) {}
+    return { action: 'deny' };
+  });
+  const guardMoodleNav = (event, navUrl) => {
+    try {
+      if (new URL(navUrl).protocol !== 'https:') event.preventDefault();
+    } catch (_) {
+      event.preventDefault();
+    }
+  };
+  win.webContents.on('will-navigate', guardMoodleNav);
+  win.webContents.on('will-redirect', guardMoodleNav);
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDesc, _failedUrl, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    finish({ ok: false, silent, needs_login: silent, error: `Failed to load Moodle portal (${errorDesc || errorCode}).` });
+  });
+  win.webContents.on('did-navigate', () => setTimeout(tryCapture, 600));
+  win.webContents.on('did-finish-load', () => setTimeout(tryCapture, 800));
+  win.on('closed', () => {
+    if (!finished) {
+      finished = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      if (moodleSsoWindow === win) moodleSsoWindow = null;
+      emitMoodleSSOComplete(silent ? { ok: false, silent: true, needs_login: true } : { ok: false, cancelled: true });
+    }
+  });
+  if (silent) {
+    timeoutId = setTimeout(() => finish({ ok: false, silent: true, needs_login: true }), 12000);
+  }
+  win.loadURL(targetUrl.toString());
+}
+
+ipcMain.on('open-moodle-login', (event, payload) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return;
+  openMoodleSSO({ ...(payload || {}), silent: false });
+});
+
+ipcMain.on('silent-refresh-moodle', (event, payload) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return;
+  openMoodleSSO({ ...(payload || {}), silent: true });
+});
+
+ipcMain.handle('clear-moodle-session', async (event) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return { ok: false, error: 'Forbidden' };
+  try {
+    if (moodleSsoWindow && !moodleSsoWindow.isDestroyed()) {
+      moodleSsoWindow.close();
+      moodleSsoWindow = null;
+    }
+    await session.fromPartition('persist:moodle').clearStorageData();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
 ipcMain.handle('clear-bb-session', async (event) => {
   if (!isSameAppOrigin(event.senderFrame?.url || '')) return { ok: false, error: 'Forbidden' };
   try {
@@ -595,6 +764,10 @@ if (!gotSingleLock) {
     const canvasSes = session.fromPartition('persist:canvas');
     canvasSes.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
     canvasSes.setPermissionCheckHandler(() => false);
+
+    const moodleSes = session.fromPartition('persist:moodle');
+    moodleSes.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
+    moodleSes.setPermissionCheckHandler(() => false);
 
     session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
       const reqUrl = (details && details.requestingUrl) || (wc && wc.getURL && wc.getURL()) || '';

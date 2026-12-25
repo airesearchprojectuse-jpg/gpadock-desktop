@@ -24,6 +24,11 @@ const requiredMainControls = [
   'open-canvas-login',
   'canvasSes.setPermissionRequestHandler',
   'canvasSes.setPermissionCheckHandler',
+  'persist:moodle',
+  'clear-moodle-session',
+  'open-moodle-login',
+  'moodleSes.setPermissionRequestHandler',
+  'moodleSes.setPermissionCheckHandler',
   'web-contents-created',
   'will-attach-webview',
   'setPermissionRequestHandler',
@@ -39,6 +44,9 @@ assert.ok(preloadJs.includes('clearBlackboardSession'), 'preload.js missing clea
 assert.ok(preloadJs.includes('openCanvasLogin'), 'preload.js missing openCanvasLogin');
 assert.ok(preloadJs.includes('clearCanvasSession'), 'preload.js missing clearCanvasSession');
 assert.ok(preloadJs.includes('hasCanvasSSO: true'), 'preload.js missing hasCanvasSSO');
+assert.ok(preloadJs.includes('openMoodleLogin'), 'preload.js missing openMoodleLogin');
+assert.ok(preloadJs.includes('clearMoodleSession'), 'preload.js missing clearMoodleSession');
+assert.ok(preloadJs.includes('hasMoodleSSO: true'), 'preload.js missing hasMoodleSSO');
 assert.ok(!/contextBridge\.exposeInMainWorld\([^)]*ipcRenderer\b/.test(preloadJs), 'preload.js must not expose raw ipcRenderer');
 
 assert.ok(afterPackJs.includes("'--options', 'runtime'"), 'afterPack.js must preserve hardened runtime');
