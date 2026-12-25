@@ -9,9 +9,11 @@ const STATE_FILE = path.join(app.getPath('userData'), 'window-state.json');
 
 const IDP_HOST_RE = /(login\.microsoftonline\.com|login\.live\.com|adfs\.|sts\.|okta\.|auth0\.|duosecurity\.com|sso\.|idp\.|cas\.)/i;
 const BB_SESSION_NAMES = new Set(['s_session_id', 'BbRouter', 'JSESSIONID', 'session_id', 'AWSELBAuthSessionCookie']);
+const CANVAS_SESSION_NAMES = new Set(['canvas_session', '_legacy_normandy_session', 'log_session_id']);
 
 let mainWindow = null;
 let ssoWindow = null;
+let canvasSsoWindow = null;
 
 function loadWindowState() {
   try {
@@ -103,6 +105,12 @@ function isSafeExternalUrl(rawUrl) {
 function emitSSOComplete(detail) {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('bb-sso-complete', detail);
+  }
+}
+
+function emitCanvasSSOComplete(detail) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('canvas-sso-complete', { lms: 'canvas', ...(detail || {}) });
   }
 }
 
@@ -372,6 +380,143 @@ function openBlackboardSSO({ url, university, uniName, silent = false }) {
   win.loadURL(targetUrl.toString());
 }
 
+async function collectAndSyncCanvasCookies(canvasOrigin, university, silent) {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, reason: 'no_main_window' };
+  const cvSes = session.fromPartition('persist:canvas');
+  const cookies = await cvSes.cookies.get({ url: canvasOrigin });
+  if (!cookies || cookies.length === 0) return { ok: false, reason: 'no_cookies' };
+
+  const hasCanvasAuth = cookies.some((c) => CANVAS_SESSION_NAMES.has(c.name));
+  if (!hasCanvasAuth) return { ok: false, reason: 'not_authenticated' };
+
+  const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+  const appCookies = await mainWindow.webContents.session.cookies.get({ url: APP_ORIGIN });
+  const appCookieHeader = appCookies.map((c) => `${c.name}=${c.value}`).join('; ');
+
+  const resp = await net.fetch(`${APP_ORIGIN}/api/lms/connect`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(appCookieHeader ? { Cookie: appCookieHeader } : {})
+    },
+    body: JSON.stringify({
+      lms: 'canvas',
+      auth_type: 'cookie',
+      cookie: cookieHeader,
+      base_url: canvasOrigin,
+      university: university || '',
+      validate: true,
+      source: silent ? 'desktop_silent_refresh' : 'desktop_sso'
+    })
+  });
+
+  const json = await resp.json().catch(() => ({}));
+  if (resp.ok && json && json.ok) {
+    return { ok: true, user: json.user || null };
+  }
+  return { ok: false, reason: 'api_rejected', error: json.error || `HTTP ${resp.status}` };
+}
+
+function openCanvasSSO({ url, university, uniName, silent = false }) {
+  if (!isSafeHttpsBlackboardUrl(url)) {
+    emitCanvasSSOComplete({ ok: false, cancelled: false, silent, error: 'Canvas URL must be a public HTTPS address.' });
+    return;
+  }
+  const targetUrl = new URL(url);
+  const canvasOrigin = targetUrl.origin;
+  const canvasHost = targetUrl.hostname;
+
+  if (canvasSsoWindow && !canvasSsoWindow.isDestroyed()) {
+    canvasSsoWindow.close();
+    canvasSsoWindow = null;
+  }
+
+  let finished = false;
+  let checking = false;
+  let timeoutId = null;
+
+  const win = new BrowserWindow({
+    width: 1080,
+    height: 760,
+    parent: silent ? undefined : mainWindow,
+    show: !silent,
+    title: uniName ? `Sign In — ${uniName} Canvas` : 'Canvas SSO Sign In',
+    icon: path.join(__dirname, 'assets', 'icon.png'),
+    webPreferences: {
+      partition: 'persist:canvas',
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  canvasSsoWindow = win;
+
+  const finish = (detail) => {
+    if (finished) return;
+    finished = true;
+    if (timeoutId) clearTimeout(timeoutId);
+    if (!win.isDestroyed()) win.close();
+    if (canvasSsoWindow === win) canvasSsoWindow = null;
+    emitCanvasSSOComplete(detail);
+  };
+
+  const tryCapture = async () => {
+    if (finished || checking || win.isDestroyed()) return;
+    let curUrl = '';
+    try { curUrl = win.webContents.getURL(); } catch (_) { return; }
+    let curHost = '';
+    try { curHost = new URL(curUrl).hostname; } catch (_) { return; }
+    if (!curHost || IDP_HOST_RE.test(curHost)) return;
+    if (curHost !== canvasHost && !curHost.endsWith(`.${canvasHost}`)) return;
+    if (/\/(login|signin|auth|logout)\b/i.test(curUrl)) return;
+
+    checking = true;
+    try {
+      const result = await collectAndSyncCanvasCookies(canvasOrigin, university, silent);
+      if (result.ok) finish({ ok: true, user: result.user, silent });
+    } catch (_) {
+      // Wait for next navigation if still completing SSO
+    } finally {
+      checking = false;
+    }
+  };
+
+  win.webContents.setWindowOpenHandler(({ url: popUrl }) => {
+    try {
+      const pu = new URL(popUrl);
+      if (pu.protocol === 'https:') win.loadURL(pu.toString());
+    } catch (_) {}
+    return { action: 'deny' };
+  });
+  const guardCanvasNav = (event, navUrl) => {
+    try {
+      if (new URL(navUrl).protocol !== 'https:') event.preventDefault();
+    } catch (_) {
+      event.preventDefault();
+    }
+  };
+  win.webContents.on('will-navigate', guardCanvasNav);
+  win.webContents.on('will-redirect', guardCanvasNav);
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDesc, _failedUrl, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    finish({ ok: false, silent, needs_login: silent, error: `Failed to load Canvas portal (${errorDesc || errorCode}).` });
+  });
+  win.webContents.on('did-navigate', () => setTimeout(tryCapture, 600));
+  win.webContents.on('did-finish-load', () => setTimeout(tryCapture, 800));
+  win.on('closed', () => {
+    if (!finished) {
+      finished = true;
+      if (timeoutId) clearTimeout(timeoutId);
+      if (canvasSsoWindow === win) canvasSsoWindow = null;
+      emitCanvasSSOComplete(silent ? { ok: false, silent: true, needs_login: true } : { ok: false, cancelled: true });
+    }
+  });
+  if (silent) {
+    timeoutId = setTimeout(() => finish({ ok: false, silent: true, needs_login: true }), 12000);
+  }
+  win.loadURL(targetUrl.toString());
+}
+
 ipcMain.on('open-bb-login', (event, payload) => {
   if (!isSameAppOrigin(event.senderFrame?.url || '')) return;
   openBlackboardSSO({ ...(payload || {}), silent: false });
@@ -380,6 +525,30 @@ ipcMain.on('open-bb-login', (event, payload) => {
 ipcMain.on('silent-refresh-bb', (event, payload) => {
   if (!isSameAppOrigin(event.senderFrame?.url || '')) return;
   openBlackboardSSO({ ...(payload || {}), silent: true });
+});
+
+ipcMain.on('open-canvas-login', (event, payload) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return;
+  openCanvasSSO({ ...(payload || {}), silent: false });
+});
+
+ipcMain.on('silent-refresh-canvas', (event, payload) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return;
+  openCanvasSSO({ ...(payload || {}), silent: true });
+});
+
+ipcMain.handle('clear-canvas-session', async (event) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return { ok: false, error: 'Forbidden' };
+  try {
+    if (canvasSsoWindow && !canvasSsoWindow.isDestroyed()) {
+      canvasSsoWindow.close();
+      canvasSsoWindow = null;
+    }
+    await session.fromPartition('persist:canvas').clearStorageData();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
 });
 
 ipcMain.handle('clear-bb-session', async (event) => {
@@ -422,6 +591,10 @@ if (!gotSingleLock) {
     const bbSes = session.fromPartition('persist:blackboard');
     bbSes.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
     bbSes.setPermissionCheckHandler(() => false);
+
+    const canvasSes = session.fromPartition('persist:canvas');
+    canvasSes.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
+    canvasSes.setPermissionCheckHandler(() => false);
 
     session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
       const reqUrl = (details && details.requestingUrl) || (wc && wc.getURL && wc.getURL()) || '';
