@@ -1,9 +1,10 @@
-const { app, BrowserWindow, Menu, shell, ipcMain, session } = require('electron');
+const { app, BrowserWindow, Menu, shell, ipcMain, session, net } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
-const APP_ORIGIN = process.env.GPADOCK_ORIGIN || 'https://gpadock.com';
-const APP_HOST = new URL(APP_ORIGIN).hostname;
+const APP_ORIGIN = app.isPackaged ? 'https://gpadock.com' : (process.env.GPADOCK_ORIGIN || 'https://gpadock.com');
+const APP_URL = new URL(APP_ORIGIN);
+const APP_HOST = APP_URL.hostname;
 const STATE_FILE = path.join(app.getPath('userData'), 'window-state.json');
 
 const IDP_HOST_RE = /(login\.microsoftonline\.com|login\.live\.com|adfs\.|sts\.|okta\.|auth0\.|duosecurity\.com|sso\.|idp\.|cas\.)/i;
@@ -39,7 +40,52 @@ function saveWindowState(win) {
 function isSameAppOrigin(rawUrl) {
   try {
     const u = new URL(rawUrl);
-    return u.hostname === APP_HOST || u.hostname === `www.${APP_HOST}`;
+    return (
+      u.protocol === APP_URL.protocol &&
+      u.port === APP_URL.port &&
+      (u.hostname === APP_HOST || u.hostname === `www.${APP_HOST}`)
+    );
+  } catch (_) {
+    return false;
+  }
+}
+
+function isSafeHttpsBlackboardUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      !h ||
+      h === 'localhost' ||
+      h === '0.0.0.0' ||
+      h === '::1' ||
+      h === '[::1]' ||
+      h.endsWith('.local') ||
+      /^127\./.test(h) ||
+      /^10\./.test(h) ||
+      /^192\.168\./.test(h) ||
+      /^169\.254\./.test(h) ||
+      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(h)
+    ) {
+      return false;
+    }
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function isAllowedOAuthUrl(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase();
+    return (
+      h === 'accounts.google.com' ||
+      h === 'login.microsoftonline.com' ||
+      (h === 'github.com' && u.pathname.startsWith('/login'))
+    );
   } catch (_) {
     return false;
   }
@@ -90,7 +136,7 @@ function buildMenu() {
       submenu: [
         { role: 'reload' },
         { role: 'forceReload' },
-        { role: 'toggleDevTools' },
+        ...(!app.isPackaged ? [{ role: 'toggleDevTools' }] : []),
         { type: 'separator' },
         { role: 'resetZoom' },
         { role: 'zoomIn' },
@@ -151,30 +197,34 @@ function createMainWindow() {
     return { action: 'deny' };
   });
 
-  mainWindow.webContents.on('will-navigate', (event, url) => {
-    let allowedOAuth = false;
-    try {
-      const u = new URL(url);
-      if (u.protocol === 'https:') {
-        const h = u.hostname.toLowerCase();
-        allowedOAuth =
-          h === 'accounts.google.com' ||
-          h === 'login.microsoftonline.com' ||
-          (h === 'github.com' && u.pathname.startsWith('/login'));
-      }
-    } catch (_) {
-      allowedOAuth = false;
-    }
-    if (!isSameAppOrigin(url) && !allowedOAuth) {
+  const guardMainNav = (event, url) => {
+    if (!isSameAppOrigin(url) && !isAllowedOAuthUrl(url)) {
       event.preventDefault();
       if (isSafeExternalUrl(url)) shell.openExternal(url);
     }
+  };
+  mainWindow.webContents.on('will-navigate', guardMainNav);
+  mainWindow.webContents.on('will-redirect', guardMainNav);
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDesc, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    const safeDesc = String(errorDesc || 'Network error').replace(/[<>&"]/g, '');
+    const safeUrl = String(validatedURL || APP_ORIGIN).replace(/[<>&"]/g, '');
+    const offlineHtml = `<!doctype html><html><head><meta charset="utf-8"><title>GPADock Offline</title>` +
+      `<style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f5f5f7;color:#1d1d1f;text-align:center;}` +
+      `.card{background:#fff;padding:28px 34px;border-radius:16px;border:1px solid #e5e5ea;max-width:420px;box-shadow:0 8px 24px rgba(0,0,0,.06);}` +
+      `button{margin-top:14px;background:#0071e3;color:#fff;border:none;border-radius:999px;padding:10px 22px;font-size:14px;font-weight:600;cursor:pointer;}</style></head>` +
+      `<body><div class="card"><h2>Unable to reach GPADock</h2><p style="font-size:13px;color:#6e6e73;line-height:1.5;">${safeDesc}<br>${safeUrl}</p>` +
+      `<p style="font-size:12px;color:#6e6e73;">If you are on campus Wi-Fi, complete any captive portal login first.</p>` +
+      `<button onclick="location.href='${APP_ORIGIN}'">Retry</button></div></body></html>`;
+    mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(offlineHtml)}`);
   });
 
   mainWindow.loadURL(APP_ORIGIN);
 }
 
 async function collectAndSyncBlackboardCookies(bbOrigin, university, silent) {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, reason: 'no_main_window' };
   const bbSes = session.fromPartition('persist:blackboard');
   const cookies = await bbSes.cookies.get({ url: bbOrigin });
   if (!cookies || cookies.length === 0) return { ok: false, reason: 'no_cookies' };
@@ -188,7 +238,7 @@ async function collectAndSyncBlackboardCookies(bbOrigin, university, silent) {
   const appCookies = await mainWindow.webContents.session.cookies.get({ url: APP_ORIGIN });
   const appCookieHeader = appCookies.map((c) => `${c.name}=${c.value}`).join('; ');
 
-  const resp = await fetch(`${APP_ORIGIN}/api/cookie`, {
+  const resp = await net.fetch(`${APP_ORIGIN}/api/cookie`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -211,14 +261,11 @@ async function collectAndSyncBlackboardCookies(bbOrigin, university, silent) {
 }
 
 function openBlackboardSSO({ url, university, uniName, silent = false }) {
-  let targetUrl;
-  try {
-    targetUrl = new URL(url);
-    if (targetUrl.protocol !== 'https:' && targetUrl.protocol !== 'http:') return;
-  } catch (_) {
-    emitSSOComplete({ ok: false, cancelled: false, silent, error: 'Invalid Blackboard URL' });
+  if (!isSafeHttpsBlackboardUrl(url)) {
+    emitSSOComplete({ ok: false, cancelled: false, silent, error: 'Blackboard URL must be a public HTTPS address.' });
     return;
   }
+  const targetUrl = new URL(url);
   const bbOrigin = targetUrl.origin;
   const bbHost = targetUrl.hostname;
 
@@ -279,6 +326,32 @@ function openBlackboardSSO({ url, university, uniName, silent = false }) {
     }
   };
 
+  win.webContents.setWindowOpenHandler(({ url: popUrl }) => {
+    try {
+      const pu = new URL(popUrl);
+      if (pu.protocol === 'https:') {
+        win.loadURL(pu.toString());
+      }
+    } catch (_) {}
+    return { action: 'deny' };
+  });
+  const guardSsoNav = (event, navUrl) => {
+    try {
+      const nu = new URL(navUrl);
+      if (nu.protocol !== 'https:') {
+        event.preventDefault();
+      }
+    } catch (_) {
+      event.preventDefault();
+    }
+  };
+  win.webContents.on('will-navigate', guardSsoNav);
+  win.webContents.on('will-redirect', guardSsoNav);
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDesc, _failedUrl, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    finish({ ok: false, silent, needs_login: silent, error: `Failed to load Blackboard portal (${errorDesc || errorCode}).` });
+  });
+
   win.webContents.on('did-navigate', () => setTimeout(tryCapture, 600));
   win.webContents.on('did-finish-load', () => setTimeout(tryCapture, 800));
   win.on('closed', () => {
@@ -309,13 +382,64 @@ ipcMain.on('silent-refresh-bb', (event, payload) => {
   openBlackboardSSO({ ...(payload || {}), silent: true });
 });
 
-app.whenReady().then(() => {
-  buildMenu();
-  createMainWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+ipcMain.handle('clear-bb-session', async (event) => {
+  if (!isSameAppOrigin(event.senderFrame?.url || '')) return { ok: false, error: 'Forbidden' };
+  try {
+    if (ssoWindow && !ssoWindow.isDestroyed()) {
+      ssoWindow.close();
+      ssoWindow = null;
+    }
+    await session.fromPartition('persist:blackboard').clearStorageData();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err?.message || err) };
+  }
+});
+
+app.on('web-contents-created', (_event, contents) => {
+  contents.on('will-attach-webview', (ev) => {
+    ev.preventDefault();
+  });
+  contents.setWindowOpenHandler(({ url }) => {
+    if (isSameAppOrigin(url)) return { action: 'allow' };
+    if (isSafeExternalUrl(url)) shell.openExternal(url);
+    return { action: 'deny' };
   });
 });
+
+const gotSingleLock = app.requestSingleInstanceLock();
+if (!gotSingleLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    const bbSes = session.fromPartition('persist:blackboard');
+    bbSes.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
+    bbSes.setPermissionCheckHandler(() => false);
+
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+      const reqUrl = (details && details.requestingUrl) || (wc && wc.getURL && wc.getURL()) || '';
+      const allowed = (permission === 'media' || permission === 'notifications') && isSameAppOrigin(reqUrl);
+      callback(allowed);
+    });
+    session.defaultSession.setPermissionCheckHandler((wc, permission, requestingOrigin) => {
+      const originUrl = requestingOrigin || (wc && wc.getURL && wc.getURL()) || '';
+      return (permission === 'media' || permission === 'notifications') && isSameAppOrigin(originUrl);
+    });
+
+    buildMenu();
+    createMainWindow();
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createMainWindow();
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();

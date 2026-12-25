@@ -18,7 +18,8 @@ contextBridge.exposeInMainWorld('SCHOLARA_DESKTOP', {
       url: String(url || ''),
       university: String(university || '')
     });
-  }
+  },
+  clearBlackboardSession: () => ipcRenderer.invoke('clear-bb-session')
 });
 
 ipcRenderer.on('bb-sso-complete', (_event, detail) => {

@@ -38,13 +38,15 @@ jobs:
             EXTRA_ARGS="-c.mac.notarize=true"
           fi
           npx electron-builder --mac dmg --arm64 --x64 --publish never $EXTRA_ARGS
-      - name: Verify macOS DMG code signature
+      - name: Verify macOS DMG code signatures
         run: |
-          MNT=$(mktemp -d /tmp/gpadock_verify.XXXXXX)
-          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" dist/GPADock-macOS-arm64.dmg
-          codesign --verify --deep --strict --verbose=2 "$MNT/GPADock.app"
-          hdiutil detach "$MNT" -quiet
-          rmdir "$MNT"
+          for DMG in dist/GPADock-macOS-arm64.dmg dist/GPADock-macOS-x64.dmg; do
+            MNT=$(mktemp -d /tmp/gpadock_verify.XXXXXX)
+            hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$DMG"
+            codesign --verify --deep --strict --verbose=2 "$MNT/GPADock.app"
+            hdiutil detach "$MNT" -quiet
+            rmdir "$MNT"
+          done
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -98,6 +100,15 @@ jobs:
           path: artifacts
       - name: List release assets
         run: find artifacts -type f -exec ls -lh {} +
+      - name: Generate SHA256SUMS.txt
+        run: |
+          mkdir -p artifacts/checksums
+          (
+            for f in artifacts/macos-installers/*.dmg artifacts/windows-installers/*.exe artifacts/linux-installers/*.AppImage artifacts/linux-installers/*.deb; do
+              [ -f "$f" ] && (cd "$(dirname "$f")" && sha256sum "$(basename "$f")")
+            done
+          ) > artifacts/checksums/SHA256SUMS.txt
+          cat artifacts/checksums/SHA256SUMS.txt
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -127,3 +138,4 @@ jobs:
             artifacts/windows-installers/*.exe
             artifacts/linux-installers/*.AppImage
             artifacts/linux-installers/*.deb
+            artifacts/checksums/SHA256SUMS.txt

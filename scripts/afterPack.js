@@ -23,7 +23,14 @@ exports.default = async function afterPack(context) {
     console.warn(`[afterPack] xattr -cr warning (ignored): ${err.message}`);
   }
 
-  execFileSync('codesign', ['--force', '--deep', '--sign', '-', appPath], {
+  const fs = require('fs');
+  const entPath = path.join(__dirname, '..', 'build', 'entitlements.mac.plist');
+  const signArgs = ['--force', '--deep', '--options', 'runtime'];
+  if (fs.existsSync(entPath)) {
+    signArgs.push('--entitlements', entPath);
+  }
+  signArgs.push('--sign', '-', appPath);
+  execFileSync('codesign', signArgs, {
     stdio: 'inherit',
   });
 
