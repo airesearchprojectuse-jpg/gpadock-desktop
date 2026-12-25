@@ -8,6 +8,7 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
+    "test": "node tests/test_security_static.js",
     "dist:mac": "electron-builder --mac dmg --arm64 --x64 --publish never",
     "dist:win": "electron-builder --win nsis --x64 --publish never",
     "dist:linux": "electron-builder --linux AppImage deb --x64 --publish never"
