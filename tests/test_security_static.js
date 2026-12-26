@@ -52,4 +52,34 @@ assert.ok(!/contextBridge\.exposeInMainWorld\([^)]*ipcRenderer\b/.test(preloadJs
 assert.ok(afterPackJs.includes("'--options', 'runtime'"), 'afterPack.js must preserve hardened runtime');
 assert.ok(afterPackJs.includes("'--entitlements'"), 'afterPack.js must preserve entitlements');
 
-console.log(`[PASS] gpadock-desktop security gate (${requiredMainControls.length + 4} assertions)`);
+// Round 13: Verify isSafeHttpsBlackboardUrl blocks CGNAT, IPv6 ULA/link-local, .internal, .home.arpa
+const vm = require('node:vm');
+const fnMatch = mainJs.match(/function isSafeHttpsBlackboardUrl\([\s\S]*?\n\}/);
+assert.ok(fnMatch, 'Could not extract isSafeHttpsBlackboardUrl');
+const sb = { URL };
+vm.runInNewContext(fnMatch[0], sb);
+const blockedUrls = [
+  'http://canvas.polyu.edu.hk/',
+  'https://localhost/',
+  'https://127.0.0.1/',
+  'https://10.0.0.1/',
+  'https://192.168.1.1/',
+  'https://169.254.169.254/',
+  'https://172.16.0.1/',
+  'https://100.64.0.1/',
+  'https://100.127.255.254/',
+  'https://[::1]/',
+  'https://[fc00::1]/',
+  'https://[fd12:3456::1]/',
+  'https://[fe80::1]/',
+  'https://metadata.internal/',
+  'https://router.home.arpa/'
+];
+for (const u of blockedUrls) {
+  assert.strictEqual(sb.isSafeHttpsBlackboardUrl(u), false, `Expected blocked URL: ${u}`);
+}
+assert.strictEqual(sb.isSafeHttpsBlackboardUrl('https://canvas.polyu.edu.hk/'), true);
+assert.strictEqual(sb.isSafeHttpsBlackboardUrl('https://moodle.hku.hk/'), true);
+assert.strictEqual(sb.isSafeHttpsBlackboardUrl('https://blackboard.cuhk.edu.hk/'), true);
+
+console.log(`[PASS] gpadock-desktop security gate (${requiredMainControls.length + 4 + blockedUrls.length + 3} assertions)`);

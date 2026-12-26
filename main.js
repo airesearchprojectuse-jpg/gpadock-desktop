@@ -58,19 +58,23 @@ function isSafeHttpsBlackboardUrl(rawUrl) {
   try {
     const u = new URL(rawUrl);
     if (u.protocol !== 'https:') return false;
-    const h = u.hostname.toLowerCase();
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
     if (
       !h ||
       h === 'localhost' ||
       h === '0.0.0.0' ||
       h === '::1' ||
-      h === '[::1]' ||
       h.endsWith('.local') ||
+      h.endsWith('.internal') ||
+      h.endsWith('.home.arpa') ||
       /^127\./.test(h) ||
       /^10\./.test(h) ||
       /^192\.168\./.test(h) ||
       /^169\.254\./.test(h) ||
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(h)
+      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(h) ||
+      /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h) ||
+      /^(fc|fd)[0-9a-f]{0,2}:/i.test(h) ||
+      /^fe80:/i.test(h)
     ) {
       return false;
     }
