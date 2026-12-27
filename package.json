@@ -2,7 +2,7 @@
   "name": "gpadock-desktop",
   "version": "1.2.0",
   "productName": "GPADock",
-  "description": "GPADock Desktop App — The AI Academic OS for Blackboard with built-in university SSO sync.",
+  "description": "GPADock Desktop App — The AI Academic OS for Blackboard, Canvas, Moodle & Google Classroom with built-in university SSO sync.",
   "main": "main.js",
   "author": "GPADock <support@gpadock.com>",
   "license": "MIT",

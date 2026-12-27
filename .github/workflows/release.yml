@@ -118,7 +118,7 @@ jobs:
           prerelease: false
           generate_release_notes: true
           body: |
-            Official cross-platform desktop wrapper for **GPADock** (`https://gpadock.com`) with built-in University Blackboard SSO syncing (zero password capture, zero extension required).
+            Official cross-platform desktop wrapper for **GPADock** (`https://gpadock.com`) with built-in University Blackboard, Canvas & Moodle SSO syncing (zero password capture, zero extension required), plus Cloudflare Turnstile and Multi-LMS support.
 
             ### Installers
             - **macOS (Apple Silicon M1–M4):** `GPADock-macOS-arm64.dmg`
