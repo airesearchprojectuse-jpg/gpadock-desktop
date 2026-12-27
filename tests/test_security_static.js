@@ -82,4 +82,54 @@ assert.strictEqual(sb.isSafeHttpsBlackboardUrl('https://canvas.polyu.edu.hk/'), 
 assert.strictEqual(sb.isSafeHttpsBlackboardUrl('https://moodle.hku.hk/'), true);
 assert.strictEqual(sb.isSafeHttpsBlackboardUrl('https://blackboard.cuhk.edu.hk/'), true);
 
-console.log(`[PASS] gpadock-desktop security gate (${requiredMainControls.length + 4 + blockedUrls.length + 3} assertions)`);
+// Round 20 (P2-16): Explicit R17 static security assertions (Turnstile sub-frame guard, Electron UA strip, Origin header on all 3 LMS syncs)
+const guardMainMatch = mainJs.match(/const guardMainNav\s*=\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s*\};/);
+assert.ok(
+  guardMainMatch &&
+    guardMainMatch[0].includes('isMainFrame === false') &&
+    guardMainMatch[0].includes('event.isMainFrame === false'),
+  'guardMainNav must allow sub-frame navigations (isMainFrame === false) so Cloudflare Turnstile is never blocked'
+);
+const guardChildMatch = mainJs.match(/const guardChildNav\s*=\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s*\};/);
+assert.ok(
+  guardChildMatch &&
+    guardChildMatch[0].includes('isMainFrame === false') &&
+    guardChildMatch[0].includes('event.isMainFrame === false'),
+  'guardChildNav must allow sub-frame navigations (isMainFrame === false) so Cloudflare Turnstile is never blocked'
+);
+
+const uaStripMatch = mainJs.match(/\.getUserAgent\(\)\.replace\(\/([^/]+(?:\\\/[^/]+)*)\/([a-z]*),\s*['"]['"]\)/);
+assert.ok(
+  uaStripMatch && mainJs.includes('setUserAgent('),
+  'main.js must strip Electron/... token from User-Agent via setUserAgent()'
+);
+const uaStripRe = new RegExp(uaStripMatch[1], uaStripMatch[2]);
+const sampleUa = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/130.0.0.0 Electron/33.2.0 Safari/537.36';
+assert.ok(
+  !uaStripRe.test(sampleUa.replace(uaStripRe, '')),
+  'User-Agent stripping regex in main.js must remove Electron/... token'
+);
+
+const lmsSyncFns = [
+  'collectAndSyncBlackboardCookies',
+  'collectAndSyncCanvasCookies',
+  'collectAndSyncMoodleCookies'
+];
+for (const fnName of lmsSyncFns) {
+  const fnMatchSync = mainJs.match(new RegExp(`async function ${fnName}\\([\\s\\S]*?\\n\\}`));
+  assert.ok(
+    fnMatchSync &&
+      fnMatchSync[0].includes('net.fetch(') &&
+      /['"]Origin['"]\s*:\s*APP_ORIGIN/.test(fnMatchSync[0]),
+    `${fnName} must include 'Origin': APP_ORIGIN header on net.fetch cookie sync`
+  );
+}
+const allNetFetchCalls = mainJs.match(/\bnet\.fetch\s*\(/g) || [];
+assert.strictEqual(
+  allNetFetchCalls.length,
+  lmsSyncFns.length,
+  `Expected exactly ${lmsSyncFns.length} net.fetch calls (Blackboard, Canvas, Moodle), found ${allNetFetchCalls.length}`
+);
+
+const r17Assertions = 2 + 2 + lmsSyncFns.length + 1;
+console.log(`[PASS] gpadock-desktop security gate (${requiredMainControls.length + 4 + blockedUrls.length + 3 + r17Assertions} assertions)`);
