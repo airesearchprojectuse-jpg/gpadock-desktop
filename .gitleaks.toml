@@ -1,0 +1,9 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude build output artifacts and third-party node_modules"
+paths = [
+  '''^dist/''',
+  '''^node_modules/''',
+]
