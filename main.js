@@ -92,7 +92,8 @@ function isAllowedOAuthUrl(rawUrl) {
     return (
       h === 'accounts.google.com' ||
       h === 'login.microsoftonline.com' ||
-      (h === 'github.com' && u.pathname.startsWith('/login'))
+      h === 'login.live.com' ||
+      (h === 'github.com' && (u.pathname.startsWith('/login') || u.pathname.startsWith('/session')))
     );
   } catch (_) {
     return false;
@@ -154,6 +155,9 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
+        { label: 'Back', accelerator: 'CmdOrCtrl+[', click: () => { if (mainWindow?.webContents.canGoBack()) mainWindow.webContents.goBack(); } },
+        { label: 'Forward', accelerator: 'CmdOrCtrl+]', click: () => { if (mainWindow?.webContents.canGoForward()) mainWindow.webContents.goForward(); } },
+        { type: 'separator' },
         { role: 'reload' },
         { role: 'forceReload' },
         ...(!app.isPackaged ? [{ role: 'toggleDevTools' }] : []),
@@ -199,6 +203,12 @@ function createMainWindow() {
     }
   });
 
+  // R17 P1-13: Strip Electron/... token from User-Agent so Cloudflare Turnstile & OAuth treat it as standard Chromium
+  try {
+    const cleanUa = mainWindow.webContents.getUserAgent().replace(/\s*Electron\/[^\s]+/i, '');
+    mainWindow.webContents.setUserAgent(cleanUa);
+  } catch (_) {}
+
   let _winSaveTimer = null;
   const debouncedSaveWin = () => {
     if (_winSaveTimer) clearTimeout(_winSaveTimer);
@@ -217,7 +227,9 @@ function createMainWindow() {
     return { action: 'deny' };
   });
 
-  const guardMainNav = (event, url) => {
+  const guardMainNav = (event, url, _isInPlace, isMainFrame) => {
+    // R17 P0-17: Never intercept sub-frame (iframe) navigations/redirects such as Cloudflare Turnstile challenges.cloudflare.com
+    if (isMainFrame === false || (event && event.isMainFrame === false)) return;
     if (!isSameAppOrigin(url) && !isAllowedOAuthUrl(url)) {
       event.preventDefault();
       if (isSafeExternalUrl(url)) shell.openExternal(url);
@@ -262,6 +274,7 @@ async function collectAndSyncBlackboardCookies(bbOrigin, university, silent) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'Origin': APP_ORIGIN,
       ...(appCookieHeader ? { Cookie: appCookieHeader } : {})
     },
     body: JSON.stringify({
@@ -347,21 +360,13 @@ function openBlackboardSSO({ url, university, uniName, silent = false }) {
   };
 
   win.webContents.setWindowOpenHandler(({ url: popUrl }) => {
-    try {
-      const pu = new URL(popUrl);
-      if (pu.protocol === 'https:') {
-        win.loadURL(pu.toString());
-      }
-    } catch (_) {}
+    if (isSafeHttpsBlackboardUrl(popUrl)) {
+      win.loadURL(popUrl);
+    }
     return { action: 'deny' };
   });
   const guardSsoNav = (event, navUrl) => {
-    try {
-      const nu = new URL(navUrl);
-      if (nu.protocol !== 'https:') {
-        event.preventDefault();
-      }
-    } catch (_) {
+    if (!isSafeHttpsBlackboardUrl(navUrl)) {
       event.preventDefault();
     }
   };
@@ -409,6 +414,7 @@ async function collectAndSyncCanvasCookies(canvasOrigin, university, silent) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'Origin': APP_ORIGIN,
       ...(appCookieHeader ? { Cookie: appCookieHeader } : {})
     },
     body: JSON.stringify({
@@ -494,18 +500,11 @@ function openCanvasSSO({ url, university, uniName, silent = false }) {
   };
 
   win.webContents.setWindowOpenHandler(({ url: popUrl }) => {
-    try {
-      const pu = new URL(popUrl);
-      if (pu.protocol === 'https:') win.loadURL(pu.toString());
-    } catch (_) {}
+    if (isSafeHttpsBlackboardUrl(popUrl)) win.loadURL(popUrl);
     return { action: 'deny' };
   });
   const guardCanvasNav = (event, navUrl) => {
-    try {
-      if (new URL(navUrl).protocol !== 'https:') event.preventDefault();
-    } catch (_) {
-      event.preventDefault();
-    }
+    if (!isSafeHttpsBlackboardUrl(navUrl)) event.preventDefault();
   };
   win.webContents.on('will-navigate', guardCanvasNav);
   win.webContents.on('will-redirect', guardCanvasNav);
@@ -580,6 +579,7 @@ async function collectAndSyncMoodleCookies(moodleOrigin, university, silent) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'Origin': APP_ORIGIN,
       ...(appCookieHeader ? { Cookie: appCookieHeader } : {})
     },
     body: JSON.stringify({
@@ -665,18 +665,11 @@ function openMoodleSSO({ url, university, uniName, silent = false }) {
   };
 
   win.webContents.setWindowOpenHandler(({ url: popUrl }) => {
-    try {
-      const pu = new URL(popUrl);
-      if (pu.protocol === 'https:') win.loadURL(pu.toString());
-    } catch (_) {}
+    if (isSafeHttpsBlackboardUrl(popUrl)) win.loadURL(popUrl);
     return { action: 'deny' };
   });
   const guardMoodleNav = (event, navUrl) => {
-    try {
-      if (new URL(navUrl).protocol !== 'https:') event.preventDefault();
-    } catch (_) {
-      event.preventDefault();
-    }
+    if (!isSafeHttpsBlackboardUrl(navUrl)) event.preventDefault();
   };
   win.webContents.on('will-navigate', guardMoodleNav);
   win.webContents.on('will-redirect', guardMoodleNav);
@@ -747,6 +740,18 @@ app.on('web-contents-created', (_event, contents) => {
     if (isSafeExternalUrl(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  // R17 P1-14: Guard spawned child windows (default session) against navigating to arbitrary external origins
+  if (contents.session === session.defaultSession) {
+    const guardChildNav = (event, url, _isInPlace, isMainFrame) => {
+      if (isMainFrame === false || (event && event.isMainFrame === false)) return;
+      if (!isSameAppOrigin(url) && !isAllowedOAuthUrl(url)) {
+        event.preventDefault();
+        if (isSafeExternalUrl(url)) shell.openExternal(url);
+      }
+    };
+    contents.on('will-navigate', guardChildNav);
+    contents.on('will-redirect', guardChildNav);
+  }
 });
 
 const gotSingleLock = app.requestSingleInstanceLock();
