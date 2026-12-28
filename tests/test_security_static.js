@@ -8,6 +8,8 @@ const root = path.resolve(__dirname, '..');
 const mainJs = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
 const preloadJs = fs.readFileSync(path.join(root, 'preload.js'), 'utf8');
 const afterPackJs = fs.readFileSync(path.join(root, 'scripts', 'afterPack.js'), 'utf8');
+const entitlementsPlist = fs.readFileSync(path.join(root, 'build', 'entitlements.mac.plist'), 'utf8');
+const pkgJson = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
 
 const requiredMainControls = [
   'contextIsolation: true',
@@ -131,5 +133,39 @@ assert.strictEqual(
   `Expected exactly ${lmsSyncFns.length} net.fetch calls (Blackboard, Canvas, Moodle), found ${allNetFetchCalls.length}`
 );
 
+// Round 20 (P1-1): macOS Hardened Runtime Camera Entitlement Preparation (StudyFocus on-device WASM camera; no microphone/audio-input)
+assert.ok(
+  /<key>com\.apple\.security\.device\.camera<\/key>\s*<true\s*\/>/.test(entitlementsPlist),
+  'build/entitlements.mac.plist must grant com.apple.security.device.camera (<true/>) for Hardened Runtime StudyFocus WASM camera'
+);
+assert.ok(
+  !/com\.apple\.security\.device\.(audio-input|microphone)/i.test(entitlementsPlist) &&
+    !/microphone/i.test(entitlementsPlist),
+  'build/entitlements.mac.plist must NOT request microphone / audio-input entitlement'
+);
+const macExtendInfo = pkgJson?.build?.mac?.extendInfo;
+assert.ok(
+  macExtendInfo &&
+    typeof macExtendInfo.NSCameraUsageDescription === 'string' &&
+    macExtendInfo.NSCameraUsageDescription.trim().length > 0 &&
+    /on-device/i.test(macExtendInfo.NSCameraUsageDescription),
+  'package.json build.mac.extendInfo.NSCameraUsageDescription must be set with on-device privacy disclosure'
+);
+assert.ok(
+  !Object.keys(macExtendInfo).some((k) => /microphone|audio[-_]?input/i.test(k)),
+  'package.json build.mac.extendInfo must NOT request NSMicrophoneUsageDescription or audio-input'
+);
+assert.strictEqual(
+  pkgJson?.build?.mac?.hardenedRuntime,
+  true,
+  'package.json build.mac.hardenedRuntime must remain true'
+);
+assert.strictEqual(
+  pkgJson?.build?.mac?.entitlements,
+  'build/entitlements.mac.plist',
+  'package.json build.mac.entitlements must point to build/entitlements.mac.plist'
+);
+
 const r17Assertions = 2 + 2 + lmsSyncFns.length + 1;
-console.log(`[PASS] gpadock-desktop security gate (${requiredMainControls.length + 4 + blockedUrls.length + 3 + r17Assertions} assertions)`);
+const r20CameraAssertions = 6;
+console.log(`[PASS] gpadock-desktop security gate (${requiredMainControls.length + 4 + blockedUrls.length + 3 + r17Assertions + r20CameraAssertions} assertions)`);

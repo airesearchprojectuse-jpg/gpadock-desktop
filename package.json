@@ -47,6 +47,9 @@
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSCameraUsageDescription": "GPADock StudyFocus uses your camera strictly on-device (WASM) for focus and fatigue detection; zero video frames ever leave your device."
+      },
       "notarize": false,
       "target": [
         { "target": "dmg", "arch": ["arm64", "x64"] }
