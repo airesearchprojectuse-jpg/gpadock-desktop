@@ -22,7 +22,7 @@
     "app-builder-lib": {
       "semver": "^7.8.6"
     },
-    "tar": "^8.2.0"
+    "tar": "^8.2.3"
   },
   "build": {
     "appId": "com.gpadock.desktop",
